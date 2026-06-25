@@ -46,8 +46,9 @@ class MealPlan(BaseModel):
     recipe: str = Field(description="Brief preparation steps")
 
 class WeeklyMealSchedule(BaseModel):
-    meals: List[MealPlan] = Field(description="List of meals for the week")
-    missing_ingredients: List[Ingredient] = Field(description="Ingredients needed from the shopping list")
+    meals: List[MealPlan] = Field(description="List of meals for the week", default_factory=list)
+    missing_ingredients: List[Ingredient] = Field(description="Ingredients needed from the shopping list", default_factory=list)
+    message: Optional[str] = Field(description="A message to the user, used for greetings, questions, or if a meal plan cannot be generated.", default=None)
 
 class MealPrepState(BaseModel):
     user_request: str = ""
@@ -85,7 +86,7 @@ pantry_agent = LlmAgent(
     model=Gemini(model=config.model),
     instruction="You are the Pantry Inventory Specialist. Your job is to check stock, update pantry contents, and log shopping items.",
     tools=[pantry_mcp],
-    mode="single_turn",
+    mode="chat",
 )
 
 diet_agent = LlmAgent(
@@ -93,7 +94,7 @@ diet_agent = LlmAgent(
     model=Gemini(model=config.model),
     instruction="You are the Diet Planner. Your job is to search recipes and suggest meal plans matching user preferences.",
     tools=[diet_mcp],
-    mode="single_turn",
+    mode="chat",
 )
 
 # -----------------------------------------------------------------------------
@@ -110,7 +111,13 @@ Original User request: {original}
 {prev_plan_str}
 
 If you receive feedback or revision requests, adjust the plan accordingly.
-Format your final output strictly to conform to the output_schema.
+
+CRITICAL: You MUST return a valid JSON object matching the WeeklyMealSchedule schema.
+Ensure it is strictly valid JSON. Do not wrap it in markdown blocks like ```json.
+Do not include any conversational text, greetings, or questions. Output ONLY the JSON.
+
+Example if you cannot fulfill the request (e.g. out of domain):
+{{"meals": [], "missing_ingredients": [], "message": "I can only help with meal-prep requests."}}
 """
 
 orchestrator = LlmAgent(
@@ -202,9 +209,15 @@ class ApprovalResponse(BaseModel):
     feedback: Optional[str] = Field(description="Feedback or revision requests if not approved", default=None)
 
 @node(rerun_on_resume=True)
-def human_approval(ctx: Context, node_input: WeeklyMealSchedule):
+def human_approval(ctx: Context, node_input: Any = None):
     # Store the latest plan in state
-    ctx.state["meal_schedule"] = node_input.model_dump() if hasattr(node_input, "model_dump") else node_input
+    if isinstance(node_input, dict):
+        ctx.state["meal_schedule"] = node_input
+    elif hasattr(node_input, "model_dump"):
+        ctx.state["meal_schedule"] = node_input.model_dump()
+    elif node_input is not None and type(node_input).__name__ != "Content":
+        # Fallback for other non-Content objects
+        ctx.state["meal_schedule"] = node_input
     
     interrupt_id = "meal_plan_approval"
     user_response = ctx.resume_inputs.get(interrupt_id)
